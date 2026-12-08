@@ -3,7 +3,7 @@
 Аналитический пайплайн по транзакциям финтех-продукта: данные из S3 (батч) и Kafka (стрим)
 складываются в ClickHouse по модели Data Vault 2.0, оркестрация в Airflow, сверху дашборд.
 
-> Статус: инфраструктура (ClickHouse + Airflow) и загрузка из S3 в стейджинг готовы. Data Vault, Kafka и дашборд в работе.
+> Статус: инфраструктура (ClickHouse + Airflow), загрузка из S3 и стрим из Kafka в стейджинг готовы. Data Vault и дашборд в работе.
 
 ## Стек
 
@@ -82,6 +82,49 @@ SELECT entity, status, count(), sum(rows_loaded) FROM meta.load_log FINAL GROUP 
 | Схемы курсов и справочников не описаны в задании | Храним `payload` + `json_keys`, ключи достаются с запасными именами (`user_id`/`id`, `user_uuid`/`uuid`). Типизированные поля добавим через `ALTER ... ADD COLUMN ... DEFAULT` |
 | Новые таблицы на уже существующем volume | Каждый DAG первым шагом прогоняет `clickhouse/init/*.sql` (всё `IF NOT EXISTS`), `down -v` не нужен |
 
+## Стрим из Kafka в стейджинг
+
+Kafka читает **сам ClickHouse** через `Kafka` engine, Airflow в стрим-слое не участвует
+(`clickhouse/init/030_kafka.sql`, подключение в `clickhouse/config/kafka.xml`, адрес/топик/группа в `.env`).
+
+```
+lab08_transactions ─→ stg.kafka_queue (Kafka engine)
+                        └─ MV ─→ stg.kafka_events   все сообщения как есть + topic/partition/offset/время Kafka
+                                   ├─ MV (_source = transaction)   ─→ stg.transactions
+                                   ├─ MV (_source = cancellation)  ─→ stg.cancellations
+                                   └─ MV (_source = exchange_rate) ─→ stg.exchange_rates
+```
+
+В `stg.*` стрим пишет так же, как S3-загрузчик: `record_source = 'kafka'`, `object_key = 'топик/партиция'`,
+`row_num = offset`, `payload` = сообщение. Типизированные поля и хеш-ключи считают те же `DEFAULT`-выражения,
+поэтому одно событие из S3 и из Kafka получает **одинаковый `transaction_hk`** (поле `_source` в ключ не входит)
+и в хабе будет одной транзакцией. Задержка от брокера до таблиц около 5 секунд.
+
+Проверить, что поток идёт:
+
+```sql
+-- подключение, назначенные партиции, ошибки (например, недоступный брокер)
+SELECT num_messages_read, num_commits, assignments.partition_id, exceptions.text
+FROM system.kafka_consumers FORMAT Vertical;
+
+-- что пришло за последние 10 минут по типам
+SELECT source_type, count(), max(kafka_ts) FROM stg.kafka_events
+WHERE kafka_ts > now() - INTERVAL 10 MINUTE GROUP BY ALL;
+```
+
+### Решения по стриму
+
+| Проблема | Решение |
+|---|---|
+| Батч и стрим содержат одни и те же события | Не дедуплицируем в стейджинге (там видно, откуда пришла строка), склеиваем по `transaction_hk` в Data Vault |
+| Kafka engine доставляет at-least-once, после сбоя пачка может повториться | Ключ `(record_source, 'топик/партиция', offset)` + `ReplacingMergeTree`, повтор схлопывается так же, как перезагрузка S3-файла |
+| Retention топика 10 минут, стек может быть выключен | Новая группа читает с `earliest` (всё, что ещё лежит в топике), дальше с закоммиченного offset. Всё, что ушло из Kafka, пока стек лежал, доберут S3-DAG-и |
+| Не-JSON или незнакомый `_source` | Формат `RawBLOB`: сообщение целиком одной строкой, поток не падает. Такие сообщения остаются только в `stg.kafka_events` (`is_valid_json = 0` / свой `source_type`) |
+| Формат события может оказаться обёрнутым (`{"_source": ..., "data": {...}}`) | `payload` берёт вложенный `data`/`payload`, если он есть, иначе сообщение целиком |
+| Брокер недоступен при старте | Таблица всё равно создаётся, ClickHouse переподключается в фоне, ошибка видна в `system.kafka_consumers` |
+| Consumer group | `LAB8_KAFKA_GROUP` в `.env`. У каждого запущенного стека должна быть своя группа, иначе потребители поделят партиции и каждый увидит часть событий |
+| Real-time счётчик | `stg.kafka_events.kafka_ts` (время записи в Kafka) |
+
 ## Остановка и полный снос
 
 ```bash
@@ -104,7 +147,7 @@ dags/                     DAG-и Airflow (монтируются в контей
   common/s3_stage.py      загрузка файлов S3 -> stg (пути, проверка наличия, INSERT через url(), журнал)
   s3_*.py                 DAG-и загрузки из S3
 clickhouse/init/          DDL, выполняется при первом старте ClickHouse
-clickhouse/config/        настройки ClickHouse для ноутбука (лимит памяти, уровень логов)
+clickhouse/config/        настройки ClickHouse: лимит памяти, логи (local.xml), подключение к Kafka (kafka.xml)
 ```
 
 ## Слои хранилища (ClickHouse, Data Vault 2.0)
