@@ -144,8 +144,8 @@ def business_tables() -> list[tuple[str, Path]]:
     return result
 
 
-def rebuild_table(client: Client, table: str, path: Path) -> int:
-    """Пересчитать таблицу business_vault целиком и атомарно подменить её.
+def rebuild_table(client: Client, table: str, path: Path, db: str = "business_vault") -> int:
+    """Пересчитать таблицу db.table (business_vault или marts) целиком и атомарно подменить её.
 
     Если запрос содержит параметр {day:Date}, он выполняется по одному разу на каждый день транзакций
     (так большие таблицы строятся с ограниченной памятью).
@@ -154,7 +154,7 @@ def rebuild_table(client: Client, table: str, path: Path) -> int:
     if len(stmts) != 1:
         raise RuntimeError(f"{path}: ожидается ровно один SELECT, найдено {len(stmts)}")
     select = stmts[0]
-    target, tmp = f"business_vault.`{table}`", f"business_vault.`{table}__new`"
+    target, tmp = f"{db}.`{table}`", f"{db}.`{table}__new`"
     client.command(f"DROP TABLE IF EXISTS {tmp}")
     client.command(f"CREATE TABLE {tmp} AS {target}")
     try:
@@ -170,7 +170,7 @@ def rebuild_table(client: Client, table: str, path: Path) -> int:
     finally:
         client.command(f"DROP TABLE IF EXISTS {tmp}")
     rows = int(client.query(f"SELECT count() FROM {target}").result_rows[0][0])
-    log.info("business_vault.%s пересчитан: %d строк", table, rows)
+    log.info("%s.%s пересчитан: %d строк", db, table, rows)
     return rows
 
 
