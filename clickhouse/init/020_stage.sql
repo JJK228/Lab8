@@ -48,11 +48,7 @@ CREATE TABLE IF NOT EXISTS stg.transactions
                          user_uuid, ifNull(toString(amount), ''), currency, transaction_type),
     transaction_hk   String DEFAULT hex(MD5(transaction_bk)),
     user_hk          String DEFAULT if(user_uuid = '', '', hex(MD5(user_uuid))),
-    promo_code_hk    String DEFAULT if(promo_code_id IS NULL, '', hex(MD5(toString(promo_code_id)))),
-    code             String DEFAULT trim(JSONExtractString(payload, 'code')),
-    max_uses         Nullable(Int64) DEFAULT toInt64OrNull(trim(BOTH '"' FROM JSONExtractRaw(payload, 'max_uses'))),
-    expiry_date_raw  String DEFAULT trim(BOTH '"' FROM JSONExtractRaw(payload, 'expiry_date')),
-    expiry_date      Nullable(Date) DEFAULT toDate(parseDateTimeBestEffortOrNull(expiry_date_raw, 'UTC'))
+    promo_code_hk    String DEFAULT if(promo_code_id IS NULL, '', hex(MD5(toString(promo_code_id))))
 )
 ENGINE = ReplacingMergeTree(load_dts)
 PARTITION BY toYYYYMM(event_date)
