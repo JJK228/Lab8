@@ -3,7 +3,7 @@
 Аналитический пайплайн по транзакциям финтех-продукта: данные из S3 (батч) и Kafka (стрим)
 складываются в ClickHouse по модели Data Vault 2.0, оркестрация в Airflow, сверху дашборд.
 
-> Статус: инфраструктура (ClickHouse + Airflow), загрузка из S3 и стрим из Kafka в стейджинг готовы. Data Vault и дашборд в работе.
+> Статус: инфраструктура (ClickHouse + Airflow), загрузка из S3, стрим из Kafka и Data Vault (raw + business vault) готовы. Витрины и дашборд в работе.
 
 ## Стек
 
@@ -125,6 +125,26 @@ WHERE kafka_ts > now() - INTERVAL 10 MINUTE GROUP BY ALL;
 | Consumer group | `LAB8_KAFKA_GROUP` в `.env`. У каждого запущенного стека должна быть своя группа, иначе потребители поделят партиции и каждый увидит часть событий |
 | Real-time счётчик | `stg.kafka_events.kafka_ts` (время записи в Kafka) |
 
+## Data Vault
+
+DAG `vault_build` (каждые 10 минут, в :05, :15, ...) строит хранилище из стейджинга:
+
+* **raw_vault**: 4 хаба (пользователь, транзакция, промокод, отмена), линки транзакция-пользователь и транзакция-промокод,
+  сателлиты и reference-таблица курсов. Без бизнес-правил, только INSERT, инкрементально по окну `stg.load_dts`
+  с анти-джойном, поэтому повторный запуск ничего не дублирует. Одно событие из S3 и Kafka = одна строка хаба.
+* **business_vault**: правила по грязным данным. Главная таблица `business_vault.transaction`: одна строка на
+  уникальную транзакцию со всеми флагами (тестовый пользователь, дубль id, просроченный промокод, отрицательная сумма,
+  отмена, курс на момент транзакции, сумма в TGRK, `quality_flags`). Пересчитывается целиком после каждой загрузки
+  и атомарно подменяется (`EXCHANGE TABLES`), поэтому поздние отмены и смена правил сразу применяются ко всей истории.
+
+Подробно, с обоснованием каждого решения: [docs/data_vault.md](docs/data_vault.md).
+Полная перезагрузка raw vault: Trigger DAG `vault_build` с `full_reload = true`.
+
+```sql
+-- профиль качества данных
+SELECT arrayJoin(quality_flags) AS flag, count() FROM business_vault.transaction GROUP BY flag ORDER BY 2 DESC;
+```
+
 ## Остановка и полный снос
 
 ```bash
@@ -145,9 +165,13 @@ airflow/                  образ Airflow: Dockerfile + requirements.txt (cli
 dags/                     DAG-и Airflow (монтируются в контейнеры, правки подхватываются за ~30 сек)
   common/clickhouse.py    клиент ClickHouse из connection clickhouse_default
   common/s3_stage.py      загрузка файлов S3 -> stg (пути, проверка наличия, INSERT через url(), журнал)
+  common/vault.py         построение Data Vault (окно загрузки, пересчёт business vault)
   s3_*.py                 DAG-и загрузки из S3
+  vault_build.py          DAG stg -> raw_vault -> business_vault
 clickhouse/init/          DDL, выполняется при первом старте ClickHouse и перед каждой загрузкой
 clickhouse/migrations/    одноразовые изменения существующих таблиц (журнал meta.schema_migrations)
+clickhouse/vault/         SQL загрузки raw_vault и пересчёта business_vault
+docs/data_vault.md        модель Data Vault и решения по грязным данным
 clickhouse/config/        настройки ClickHouse: лимит памяти, логи (local.xml), подключение к Kafka (kafka.xml)
 ```
 
@@ -156,10 +180,10 @@ clickhouse/config/        настройки ClickHouse: лимит памяти
 | База | Что лежит |
 |---|---|
 | `stg` | Стейджинг: сырые записи из S3 и Kafka как есть + технические поля загрузки |
-| `raw_vault` | Хабы, линки, сателлиты без бизнес-правил |
-| `business_vault` | Бизнес-правила: дедупликация, флаги тестовых пользователей, курсы на дату |
+| `raw_vault` | Хабы, линки, сателлиты без бизнес-правил (`clickhouse/init/040_raw_vault.sql`) |
+| `business_vault` | Бизнес-правила: флаги качества, тестовые пользователи, курс на момент транзакции, связь отмен (`clickhouse/init/050_business_vault.sql`) |
 | `marts` | Витрины под дашборд |
-| `meta` | Журнал загрузок (`meta.load_log`) для идемпотентности и мониторинга |
+| `meta` | Журнал загрузок (`meta.load_log`), запуски vault (`meta.vault_runs`), миграции |
 
 ## Заметки по разработке
 
