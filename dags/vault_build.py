@@ -16,7 +16,7 @@ from datetime import timedelta
 import pendulum
 from airflow.sdk import CronTriggerTimetable, Param, dag, task
 
-from common import s3_stage, vault
+from common import assets, s3_stage, vault
 from common.clickhouse import get_client
 
 
@@ -46,7 +46,8 @@ def vault_build():
         from_dts, to_dts = vault.raw_window(client, full=full)
         return vault.load_raw_vault(client, from_dts, to_dts, context["run_id"])
 
-    @task
+    # outlets: после успешного пересчёта Airflow отмечает Asset обновлённым, это запускает marts_build
+    @task(outlets=[assets.BUSINESS_VAULT])
     def rebuild_business_vault(**context) -> dict:
         return vault.rebuild_business_vault(get_client(), context["run_id"])
 

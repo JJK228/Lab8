@@ -198,7 +198,7 @@ ORDER BY rate_update_hk;
 -- (loaded_until - перекрытие, now]; перекрытие безопасно благодаря анти-джойнам.
 CREATE TABLE IF NOT EXISTS meta.vault_runs
 (
-    layer         LowCardinality(String),   -- 'raw_vault' | 'business_vault'
+    layer         LowCardinality(String),   -- 'raw_vault' | 'business_vault' | 'marts'
     dag_run_id    String,
     loaded_from   DateTime64(3, 'UTC'),
     loaded_until  DateTime64(3, 'UTC'),
