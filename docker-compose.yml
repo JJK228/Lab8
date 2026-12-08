@@ -1,4 +1,4 @@
-# Стек лабы 8: ClickHouse (DWH, Data Vault 2.0) + Airflow 3 (оркестрация).
+# Стек лабы 8: ClickHouse (DWH, Data Vault 2.0) + Airflow 3 (оркестрация) + Superset (дашборд).
 # Запуск:  cp .env.example .env && docker compose up -d
 # Полный снос вместе с данными:  docker compose down -v --rmi local
 
@@ -145,6 +145,43 @@ services:
       <<: *airflow-common-depends-on
       airflow-init:
         condition: service_completed_successfully
+
+  # Дашборд. При каждом старте сам создаёт метабазу (БД superset в том же Postgres), админа из .env,
+  # подключение к ClickHouse, датасеты и дашборд из superset/dashboard/ (см. superset/bootstrap.sh).
+  superset:
+    build:
+      context: ./superset
+    image: lab8-superset:6.1.0
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY:?set SUPERSET_SECRET_KEY in .env}
+      SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER:-admin}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD:?set SUPERSET_ADMIN_PASSWORD in .env}
+      # метабаза Superset: отдельная база в Postgres Airflow, тот же пользователь
+      SUPERSET_DB_HOST: postgres
+      SUPERSET_DB_NAME: ${SUPERSET_DB_NAME:-superset}
+      SUPERSET_DB_USER: ${AIRFLOW_DB_USER:-airflow}
+      SUPERSET_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}
+      SUPERSET_DB_MAINTENANCE: ${AIRFLOW_DB_NAME:-airflow}
+      # дашборд читает витрины ClickHouse (база marts)
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 8123
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-dwh}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
+      SERVER_WORKER_AMOUNT: 2
+    ports:
+      - "${SUPERSET_PORT:-8088}:8088"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8088/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
 
 volumes:
   clickhouse-data:
