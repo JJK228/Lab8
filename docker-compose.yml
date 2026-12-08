@@ -26,8 +26,13 @@ x-airflow-common: &airflow-common
     AIRFLOW_CONN_CLICKHOUSE_DEFAULT: >-
       {"conn_type": "generic", "host": "clickhouse", "port": 8123,
       "login": "${CLICKHOUSE_USER:-dwh}", "password": "${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}"}
+    # Публичный бакет с данными лабы. Можно подменить (например, на локальную копию сэмпла).
+    LAB8_S3_BASE_URL: ${LAB8_S3_BASE_URL:-https://npl-de-lab08-2026.hb.ru-msk.vkcloud-storage.ru}
+    # DDL ClickHouse: DAG-и прогоняют его перед загрузкой, так новые таблицы появляются без down -v.
+    LAB8_CLICKHOUSE_DDL_DIR: /opt/airflow/clickhouse/init
   volumes:
     - ./dags:/opt/airflow/dags
+    - ./clickhouse/init:/opt/airflow/clickhouse/init:ro
     - airflow-logs:/opt/airflow/logs
   depends_on: &airflow-common-depends-on
     postgres:

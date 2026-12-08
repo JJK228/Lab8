@@ -3,7 +3,7 @@
 Аналитический пайплайн по транзакциям финтех-продукта: данные из S3 (батч) и Kafka (стрим)
 складываются в ClickHouse по модели Data Vault 2.0, оркестрация в Airflow, сверху дашборд.
 
-> Статус: поднята инфраструктура (ClickHouse + Airflow) и smoke-тест связки. Загрузка данных, хранилище и дашборд в работе.
+> Статус: инфраструктура (ClickHouse + Airflow) и загрузка из S3 в стейджинг готовы. Data Vault, Kafka и дашборд в работе.
 
 ## Стек
 
@@ -46,6 +46,42 @@ docker compose ps        # все сервисы healthy, airflow-init в ста
 
 DAG `smoke_clickhouse` отрабатывает один раз сразу после старта: пингует ClickHouse и проверяет, что созданы все слои хранилища.
 
+## Загрузка из S3 в стейджинг
+
+Данные качает **сам ClickHouse** табличной функцией `url()` из публичного бакета (`LAB8_S3_BASE_URL` в `.env`).
+Airflow только решает, какие файлы нужны, проверяет их наличие HEAD-запросом и отправляет `INSERT ... SELECT`.
+Через воркер Airflow данные не проходят.
+
+| DAG | Расписание | Что делает |
+|---|---|---|
+| `s3_reference` | один раз при старте | `reference/users`, `test_users`, `promo_codes` → `stg.users`, `stg.test_users`, `stg.promo_codes` |
+| `s3_daily` | 00:30 UTC, catchup с 2026-11-11 | за вчерашний UTC-день: все 144 файла транзакций, отмены, курсы. После первого `up` сам догружает всю историю (по запуску на день, ~5 сек на день) |
+| `s3_transactions_10min` | каждые 10 минут | закрытые слоты текущего дня, которых ещё нет в `meta.load_log` со статусом `success` |
+
+Перезагрузить конкретный день: Trigger DAG `s3_daily` с параметром `day=YYYY-MM-DD` (или Clear нужного запуска).
+
+**Стейджинг** (`clickhouse/init/020_stage.sql`): по таблице на сущность. Строка файла хранится как есть в `payload`,
+типизированные поля считаются из неё `DEFAULT`-выражениями при вставке. Технические поля: `record_source` (`s3`/`kafka`),
+`object_key` (S3-ключ или `топик/партиция`), `row_num` (номер строки или offset), `load_dts`, `dag_run_id`.
+
+**Журнал** `meta.load_log`: по строке на файл, статус `success` / `missing` / `failed`, число строк. Удобно смотреть пропуски:
+
+```sql
+SELECT entity, status, count(), sum(rows_loaded) FROM meta.load_log FINAL GROUP BY ALL ORDER BY ALL;
+```
+
+### Решения по загрузке
+
+| Проблема | Решение |
+|---|---|
+| Повторный запуск не должен дублировать | Ключ строки `(record_source, object_key, row_num)` + `ReplacingMergeTree`. Перезагрузка файла даёт те же ключи. Читать стейджинг с `FINAL` |
+| Файла нет (дни без курсов, пропавший слот) | HEAD перед загрузкой, 403/404 = `missing` в журнале, DAG не падает. Пропавший слот сегодняшнего дня 10-минутный DAG перепроверяет каждый тик, `s3_daily` перечитывает весь день |
+| Грязные строки (не JSON, строка вместо числа, пустой `user_id`) | Читаем формат `LineAsString`, поля парсятся `...OrNull`-функциями: плохое значение = `NULL`, `is_valid_json = 0` для не-JSON. Пустые строки пропускаются |
+| `created_at` unix, `cancelled_at` = `'2026 Nov 16 14:30'` | Оба приводятся к `DateTime('UTC')`; `cancelled_at_raw` хранится как есть |
+| `transaction_id` не уникален (~5%) | Хеш-ключ транзакции `transaction_hk = MD5(id, created_at, user_uuid, amount, currency, type)`. Те же события из Kafka дадут тот же ключ, батч и стрим не сложатся |
+| Схемы курсов и справочников не описаны в задании | Храним `payload` + `json_keys`, ключи достаются с запасными именами (`user_id`/`id`, `user_uuid`/`uuid`). Типизированные поля добавим через `ALTER ... ADD COLUMN ... DEFAULT` |
+| Новые таблицы на уже существующем volume | Каждый DAG первым шагом прогоняет `clickhouse/init/*.sql` (всё `IF NOT EXISTS`), `down -v` не нужен |
+
 ## Остановка и полный снос
 
 ```bash
@@ -65,6 +101,8 @@ docker-compose.yml        весь стек
 airflow/                  образ Airflow: Dockerfile + requirements.txt (clickhouse-connect)
 dags/                     DAG-и Airflow (монтируются в контейнеры, правки подхватываются за ~30 сек)
   common/clickhouse.py    клиент ClickHouse из connection clickhouse_default
+  common/s3_stage.py      загрузка файлов S3 -> stg (пути, проверка наличия, INSERT через url(), журнал)
+  s3_*.py                 DAG-и загрузки из S3
 clickhouse/init/          DDL, выполняется при первом старте ClickHouse
 clickhouse/config/        настройки ClickHouse для ноутбука (лимит памяти, уровень логов)
 ```
@@ -81,10 +119,8 @@ clickhouse/config/        настройки ClickHouse для ноутбука 
 
 ## Заметки по разработке
 
-* **Новые таблицы.** Скрипты в `clickhouse/init/` выполняются только на пустом volume. Если добавили новый DDL,
-  либо пересоздайте ClickHouse (`docker compose down -v`), либо прогоните файл руками:
-  `docker compose exec -T clickhouse clickhouse-client -u dwh --password <пароль> < clickhouse/init/<файл>.sql`.
-  Все DDL пишутся с `IF NOT EXISTS`, поэтому повторный прогон безопасен.
+* **Новые таблицы.** Скрипты в `clickhouse/init/` выполняет ClickHouse при первом старте, а DAG-и загрузки
+  прогоняют их перед каждой загрузкой. Поэтому все DDL пишутся идемпотентно (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
 * **Переводы строк.** `.gitattributes` форсирует LF, чтобы файлы, которые читаются внутри Linux-контейнеров, не ломались на Windows.
 * **Пароли** только в `.env`. В `docker-compose.yml` их нет, обязательные переменные помечены `:?` и compose не стартует без них.
 * **Порты заняты?** Поменяйте `AIRFLOW_WEB_PORT`, `CLICKHOUSE_HTTP_PORT`, `CLICKHOUSE_NATIVE_PORT` в `.env`.
