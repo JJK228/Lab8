@@ -1,0 +1,4 @@
+# Всегда LF в репозитории и в рабочей копии (важно для Windows: shell/SQL/YAML внутри Linux-контейнеров)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
