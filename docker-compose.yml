@@ -11,7 +11,7 @@ x-airflow-common: &airflow-common
   environment: &airflow-common-env
     AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}@postgres:5432/${AIRFLOW_DB_NAME:-airflow}
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://${AIRFLOW_DB_USER:-admin}:${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}@postgres:5432/${AIRFLOW_DB_NAME:-airflow}
     AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
     # Все DAG-и сразу активны: клонировал, поднял, пайплайны поехали.
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
@@ -25,7 +25,7 @@ x-airflow-common: &airflow-common
     # Подключение к ClickHouse задаётся через env, в UI руками ничего создавать не надо.
     AIRFLOW_CONN_CLICKHOUSE_DEFAULT: >-
       {"conn_type": "generic", "host": "clickhouse", "port": 8123,
-      "login": "${CLICKHOUSE_USER:-dwh}", "password": "${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}"}
+      "login": "${CLICKHOUSE_USER:-admin}", "password": "${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}"}
     # Публичный бакет с данными лабы. Можно подменить (например, на локальную копию сэмпла).
     LAB8_S3_BASE_URL: ${LAB8_S3_BASE_URL:-https://npl-de-lab08-2026.hb.ru-msk.vkcloud-storage.ru}
     # SQL ClickHouse (init + migrations): DAG-и применяют его перед загрузкой, так схема обновляется без down -v.
@@ -44,7 +44,7 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:26.8
     environment:
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-dwh}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-admin}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
       # Стрим-слой: ClickHouse сам читает Kafka (clickhouse/config/kafka.xml, clickhouse/init/030_kafka.sql)
@@ -74,7 +74,7 @@ services:
   postgres:
     image: postgres:17-alpine
     environment:
-      POSTGRES_USER: ${AIRFLOW_DB_USER:-airflow}
+      POSTGRES_USER: ${AIRFLOW_DB_USER:-admin}
       POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}
       POSTGRES_DB: ${AIRFLOW_DB_NAME:-airflow}
     volumes:
@@ -159,13 +159,13 @@ services:
       # метабаза Superset: отдельная база в Postgres Airflow, тот же пользователь
       SUPERSET_DB_HOST: postgres
       SUPERSET_DB_NAME: ${SUPERSET_DB_NAME:-superset}
-      SUPERSET_DB_USER: ${AIRFLOW_DB_USER:-airflow}
+      SUPERSET_DB_USER: ${AIRFLOW_DB_USER:-admin}
       SUPERSET_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}
       SUPERSET_DB_MAINTENANCE: ${AIRFLOW_DB_NAME:-airflow}
       # дашборд читает витрины ClickHouse (база marts)
       CLICKHOUSE_HOST: clickhouse
       CLICKHOUSE_PORT: 8123
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-dwh}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-admin}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
       SERVER_WORKER_AMOUNT: 2
     ports:
