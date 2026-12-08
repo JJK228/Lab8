@@ -38,7 +38,7 @@ DB_UUID = uid("database", "clickhouse")
 
 
 def database_yaml() -> dict:
-    user = quote(os.environ.get("CLICKHOUSE_USER", "dwh"), safe="")
+    user = quote(os.environ.get("CLICKHOUSE_USER", "admin"), safe="")
     password = quote(os.environ["CLICKHOUSE_PASSWORD"], safe="")
     host = os.environ.get("CLICKHOUSE_HOST", "clickhouse")
     port = os.environ.get("CLICKHOUSE_PORT", "8123")
