@@ -79,7 +79,7 @@ SELECT entity, status, count(), sum(rows_loaded) FROM meta.load_log FINAL GROUP 
 | Грязные строки (не JSON, строка вместо числа, пустой `user_id`) | Читаем формат `LineAsString`, поля парсятся `...OrNull`-функциями: плохое значение = `NULL`, `is_valid_json = 0` для не-JSON. Пустые строки пропускаются |
 | `created_at` unix, `cancelled_at` = `'2026 Nov 16 14:30'` | Оба приводятся к `DateTime('UTC')`; `cancelled_at_raw` хранится как есть |
 | `transaction_id` не уникален (~5%) | Хеш-ключ транзакции `transaction_hk = MD5(id, created_at, user_uuid, amount, currency, type)`. Те же события из Kafka дадут тот же ключ, батч и стрим не сложатся |
-| Схемы курсов и справочников не описаны в задании | Храним `payload` + `json_keys`, ключи достаются с запасными именами (`user_id`/`id`, `user_uuid`/`uuid`). Типизированные поля добавим через `ALTER ... ADD COLUMN ... DEFAULT` |
+| Схемы курсов и справочников в задании не описаны | Поля взяты по реальным файлам: курсы `update_id`, `timestamp`, `rate_tgrk_punk`, `rate_tgrk_rub`; `users.is_test_user`; `test_users.test_user_uuid`; промокоды `code`, `max_uses`, `expiry_date`. Ключи достаются ещё и по запасным именам на случай смены формата, `json_keys` показывает, какие поля пришли |
 | Новые таблицы на уже существующем volume | Каждый DAG первым шагом прогоняет `clickhouse/init/*.sql` (всё `IF NOT EXISTS`), `down -v` не нужен |
 
 ## Остановка и полный снос
@@ -103,7 +103,8 @@ dags/                     DAG-и Airflow (монтируются в контей
   common/clickhouse.py    клиент ClickHouse из connection clickhouse_default
   common/s3_stage.py      загрузка файлов S3 -> stg (пути, проверка наличия, INSERT через url(), журнал)
   s3_*.py                 DAG-и загрузки из S3
-clickhouse/init/          DDL, выполняется при первом старте ClickHouse
+clickhouse/init/          DDL, выполняется при первом старте ClickHouse и перед каждой загрузкой
+clickhouse/migrations/    одноразовые изменения существующих таблиц (журнал meta.schema_migrations)
 clickhouse/config/        настройки ClickHouse для ноутбука (лимит памяти, уровень логов)
 ```
 
@@ -119,8 +120,10 @@ clickhouse/config/        настройки ClickHouse для ноутбука 
 
 ## Заметки по разработке
 
-* **Новые таблицы.** Скрипты в `clickhouse/init/` выполняет ClickHouse при первом старте, а DAG-и загрузки
-  прогоняют их перед каждой загрузкой. Поэтому все DDL пишутся идемпотентно (`IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`).
+* **Схема ClickHouse.** `clickhouse/init/*.sql` содержит актуальный DDL: его выполняет ClickHouse при первом старте,
+  а DAG-и загрузки прогоняют его перед каждой загрузкой, поэтому всё пишется с `IF NOT EXISTS`.
+  Изменения уже существующих таблиц (`ALTER`) кладутся в `clickhouse/migrations/NNN_*.sql`: каждая миграция
+  выполняется один раз и записывается в `meta.schema_migrations`. Пересоздавать volume (`down -v`) не нужно.
 * **Переводы строк.** `.gitattributes` форсирует LF, чтобы файлы, которые читаются внутри Linux-контейнеров, не ломались на Windows.
 * **Пароли** только в `.env`. В `docker-compose.yml` их нет, обязательные переменные помечены `:?` и compose не стартует без них.
 * **Порты заняты?** Поменяйте `AIRFLOW_WEB_PORT`, `CLICKHOUSE_HTTP_PORT`, `CLICKHOUSE_NATIVE_PORT` в `.env`.
