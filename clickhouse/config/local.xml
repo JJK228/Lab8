@@ -1,0 +1,9 @@
+<!-- Настройки ClickHouse для запуска на ноутбуке. -->
+<clickhouse>
+    <logger>
+        <level>information</level>
+    </logger>
+    <!-- Не отдавать ClickHouse больше 60% памяти контейнера/WSL, рядом живёт Airflow. -->
+    <max_server_memory_usage_to_ram_ratio>0.6</max_server_memory_usage_to_ram_ratio>
+    <mark_cache_size>268435456</mark_cache_size>
+</clickhouse>
