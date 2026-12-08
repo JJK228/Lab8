@@ -1,0 +1,24 @@
+<!--
+  Подключение ClickHouse к Kafka лабы. Значения берутся из переменных окружения контейнера
+  (их задаёт docker-compose из .env), поэтому в SQL нет ни адреса брокера, ни имени группы:
+  в clickhouse/init/030_kafka.sql стоят макросы {lab8_kafka_brokers}, {lab8_kafka_topic}, {lab8_kafka_group}.
+-->
+<clickhouse>
+    <!-- Макросы подставляются в настройки Kafka-таблицы ({lab8_kafka_brokers} и т.д.).
+         Named collection не подошла: на неё нужен отдельный GRANT, а пользователь создаётся из .env. -->
+    <macros>
+        <lab8_kafka_brokers from_env="LAB8_KAFKA_BROKERS"/>
+        <lab8_kafka_topic from_env="LAB8_KAFKA_TOPIC"/>
+        <!-- Группа должна быть своя у каждого запуска стека: потребители одной группы делят
+             партиции между собой, и чужой ClickHouse с тем же именем заберёт часть событий. -->
+        <lab8_kafka_group from_env="LAB8_KAFKA_GROUP"/>
+    </macros>
+
+    <!-- Настройки librdkafka для всех Kafka-таблиц.
+         earliest: новая группа читает всё, что ещё лежит в топике (retention 10 минут),
+         дальше продолжает с сохранённого в Kafka offset, в том числе после рестарта стека. -->
+    <kafka>
+        <auto_offset_reset>earliest</auto_offset_reset>
+        <session_timeout_ms>30000</session_timeout_ms>
+    </kafka>
+</clickhouse>

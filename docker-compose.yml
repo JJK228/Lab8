@@ -47,6 +47,10 @@ services:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-dwh}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      # Стрим-слой: ClickHouse сам читает Kafka (clickhouse/config/kafka.xml, clickhouse/init/030_kafka.sql)
+      LAB8_KAFKA_BROKERS: ${LAB8_KAFKA_BROKERS:-kafka.ijklmn.xyz:9092}
+      LAB8_KAFKA_TOPIC: ${LAB8_KAFKA_TOPIC:-lab08_transactions}
+      LAB8_KAFKA_GROUP: ${LAB8_KAFKA_GROUP:-lab8_jjk228_clickhouse}
     ports:
       - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
       - "${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
@@ -54,6 +58,7 @@ services:
       - clickhouse-data:/var/lib/clickhouse
       - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
       - ./clickhouse/config/local.xml:/etc/clickhouse-server/config.d/local.xml:ro
+      - ./clickhouse/config/kafka.xml:/etc/clickhouse-server/config.d/kafka.xml:ro
     ulimits:
       nofile:
         soft: 262144
