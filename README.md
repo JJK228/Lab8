@@ -86,7 +86,6 @@ docker compose up -d --build
 
 | Документ | Что внутри |
 |---|---|
-| [docs/defense.md](docs/defense.md) | сценарий защиты: рассказ о системе от источников до дашборда и ответы на вопросы |
 | [docs/ingestion.md](docs/ingestion.md) | загрузка из S3 и Kafka в stg, идемпотентность, решения по загрузке |
 | [docs/data_vault.md](docs/data_vault.md) | модель Data Vault, ключи, правила по грязным данным, курсы, отмены, цифры на реальных данных |
 | [docs/marts.md](docs/marts.md) | витрины, определения метрик (покупка, выручка, …), устройство дашборда |
