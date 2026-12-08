@@ -12,3 +12,6 @@ CREATE TABLE IF NOT EXISTS meta.load_log
 )
 ENGINE = ReplacingMergeTree(loaded_at)
 ORDER BY (source, entity, object_key);
+
+-- Текст ошибки / пояснение (например, почему файл помечен missing). Добавлено позже, поэтому ALTER.
+ALTER TABLE meta.load_log ADD COLUMN IF NOT EXISTS message String DEFAULT '' AFTER status;
