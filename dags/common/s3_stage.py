@@ -32,7 +32,8 @@ log = logging.getLogger(__name__)
 S3_BASE_URL = os.environ.get(
     "LAB8_S3_BASE_URL", "https://npl-de-lab08-2026.hb.ru-msk.vkcloud-storage.ru"
 ).rstrip("/")
-DDL_DIR = Path(os.environ.get("LAB8_CLICKHOUSE_DDL_DIR", "/opt/airflow/clickhouse/init"))
+# Папка clickhouse/ репозитория: init/ (идемпотентный DDL) и migrations/ (одноразовые изменения схемы).
+SQL_DIR = Path(os.environ.get("LAB8_CLICKHOUSE_SQL_DIR", "/opt/airflow/clickhouse"))
 
 # Границы датасета из задания (UTC): транзакции 11.11-15.12, поздние отмены до 16.12.
 DATA_START = date(2026, 11, 11)
@@ -97,16 +98,33 @@ def _split_sql(text: str) -> list[str]:
     return [s.strip() for s in no_comments.split(";") if s.strip()]
 
 
+def _run_file(client: Client, path: Path) -> None:
+    for stmt in _split_sql(path.read_text(encoding="utf-8")):
+        client.command(stmt)
+
+
 def ensure_schema(client: Client) -> None:
-    """Прогоняет clickhouse/init/*.sql. Все DDL идемпотентны (IF NOT EXISTS), поэтому новые таблицы
-    появляются и на уже существующем volume, без `docker compose down -v`."""
-    files = sorted(DDL_DIR.glob("*.sql"))
-    if not files:
-        raise RuntimeError(f"Не найдены DDL в {DDL_DIR}")
-    for f in files:
-        for stmt in _split_sql(f.read_text(encoding="utf-8")):
-            client.command(stmt)
-    log.info("Схема ClickHouse актуальна (%d файлов DDL)", len(files))
+    """Приводит схему ClickHouse к версии из репозитория. Вызывается первым шагом каждого DAG-а загрузки.
+
+    1. clickhouse/init/*.sql: идемпотентный DDL (IF NOT EXISTS), прогоняется каждый раз,
+       поэтому новые таблицы появляются и на уже существующем volume, без `docker compose down -v`.
+    2. clickhouse/migrations/*.sql: изменения существующих таблиц (ALTER, пересчёт колонок),
+       каждая выполняется один раз и записывается в meta.schema_migrations.
+    """
+    init_files = sorted((SQL_DIR / "init").glob("*.sql"))
+    if not init_files:
+        raise RuntimeError(f"Не найдены DDL в {SQL_DIR / 'init'}")
+    for f in init_files:
+        _run_file(client, f)
+
+    applied = {r[0] for r in client.query("SELECT name FROM meta.schema_migrations").result_rows}
+    for f in sorted((SQL_DIR / "migrations").glob("*.sql")):
+        if f.name in applied:
+            continue
+        log.info("Применяю миграцию %s", f.name)
+        _run_file(client, f)
+        client.insert("meta.schema_migrations", [(f.name,)], column_names=["name"])
+    log.info("Схема ClickHouse актуальна (init: %d файлов, миграций применено ранее: %d)", len(init_files), len(applied))
 
 
 # ---------------------------------------------------------------- проверка наличия файлов
